@@ -17,6 +17,7 @@ import type { IClientOptions, MqttClient } from 'mqtt';
 import { BambuCameraAccessory } from './cameraAccessory.js';
 import { BambuPrinterAccessory, type AccessoryKind } from './platformAccessory.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
+import type { P1CameraConfig } from './p1CameraSource.js';
 
 export interface BambuPrinterConfig {
   name?: string;
@@ -156,7 +157,19 @@ export class BambuPlatform implements DynamicPlatformPlugin {
       return printer.config.cameraRtspUrl;
     }
 
-    return this.buildDefaultCameraStreamUrl(printer.config);
+    return this.getNativeCameraConfig(printerId) ? undefined : this.buildDefaultCameraStreamUrl(printer.config);
+  }
+
+  getNativeCameraConfig(printerId: string): P1CameraConfig | undefined {
+    const config = this.printers.get(printerId)?.config;
+    if (!config || config.cameraRtspUrl || (config.model !== 'P1S' && config.model !== 'P1P')) {
+      return undefined;
+    }
+    return {
+      host: config.ipAddress,
+      accessCode: config.lanAccessCode,
+      rejectUnauthorized: config.rejectUnauthorized ?? false,
+    };
   }
 
   isUsingDefaultCameraStreamUrl(printerId: string): boolean {

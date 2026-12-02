@@ -19,6 +19,7 @@ import type {
 } from 'homebridge';
 
 import type { AccessoryDeviceContext, BambuPlatform } from './platform.js';
+import { P1CameraSource } from './p1CameraSource.js';
 
 const MOTION_FRAME_BYTES = 64 * 36;
 const RELAY_FPS = 15;
@@ -63,6 +64,9 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
 
   private readonly relayPort: number;
   private readonly snapshotTmpPath: string;
+  private readonly nativeSource?: P1CameraSource;
+  private readonly snapshotProcesses = new Set<ChildProcess>();
+  private shuttingDown = false;
 
   private readonly pendingSessions = new Map<string, CameraSessionInfo>();
   private readonly ongoingSessions = new Map<string, ChildProcess>();
@@ -101,6 +105,10 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     const serialHash = serialNumber.split('').reduce((acc: number, current: string) => acc + current.charCodeAt(0), 0);
     this.relayPort = 20000 + (serialHash % 10000);
     this.snapshotTmpPath = this.platform.getStoragePath(`bambu-${serialNumber}-snapshot.jpg`);
+    const nativeConfig = this.platform.getNativeCameraConfig(this.context.printerId);
+    if (nativeConfig) {
+      this.nativeSource = new P1CameraSource(nativeConfig, this.platform.log);
+    }
 
     this.accessory.getService(this.platform.Service.AccessoryInformation)!
       .setCharacteristic(this.platform.Characteristic.Manufacturer, 'Bambu Lab')
@@ -200,6 +208,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     }
 
     this.updateUnifiedPipelineState();
+    this.platform.api.on('shutdown', () => this.shutdown());
   }
 
   handleSnapshotRequest(request: SnapshotRequest, callback: SnapshotRequestCallback): void {
@@ -227,19 +236,12 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
       }
     }
 
-    const pipelineRunning = this.unifiedProcess != null;
-    const streamUrl = this.platform.getCameraStreamUrl(this.context.printerId);
-
-    if (!pipelineRunning && !streamUrl) {
+    const useRelay = this.unifiedProcess != null && !this.nativeSource;
+    const inputArgs = this.getCameraInputArgs(useRelay, true);
+    if (!inputArgs) {
       callback(new Error('Camera stream URL is not configured.'));
       return;
     }
-
-    const sourceUrl = pipelineRunning
-      ? `udp://127.0.0.1:${this.relayPort}?overrun_nonfatal=1&fifo_size=5000000`
-      : streamUrl!;
-
-    const extraInputArgs = pipelineRunning ? [] : ['-rtsp_transport', 'tcp', '-timeout', '10000000'];
 
     const ffmpegPath = this.platform.getFfmpegPath(this.context.printerId);
     const snapshotTimeoutMs = 14000;
@@ -247,8 +249,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     const args = [
       '-hide_banner',
       '-loglevel', 'warning',
-      ...extraInputArgs,
-      '-i', sourceUrl,
+      ...inputArgs,
       '-frames:v', '1',
       '-vf', `scale=${width}:${height}`,
       '-f', 'image2',
@@ -259,6 +260,10 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     this.platform.log.info(`Snapshot ffmpeg args: ${args.join(' ')}`);
 
     const ffmpegProcess = spawn(ffmpegPath, args, { env: process.env });
+    this.snapshotProcesses.add(ffmpegProcess);
+    if (!useRelay) {
+      this.attachNativeInput(ffmpegProcess);
+    }
 
     const chunks: Buffer[] = [];
     let stderr = '';
@@ -278,6 +283,10 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     });
 
     ffmpegProcess.on('close', (code) => {
+      this.snapshotProcesses.delete(ffmpegProcess);
+      if (completed) {
+        return;
+      }
       completed = true;
       clearTimeout(timeout);
 
@@ -301,6 +310,10 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     });
 
     ffmpegProcess.on('error', (error) => {
+      this.snapshotProcesses.delete(ffmpegProcess);
+      if (completed) {
+        return;
+      }
       completed = true;
       clearTimeout(timeout);
       this.platform.log.error(`Snapshot ffmpeg spawn error: ${error.message}`);
@@ -328,17 +341,12 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
         return;
       }
 
-      const pipelineRunning = this.unifiedProcess != null;
-      const streamUrl = this.platform.getCameraStreamUrl(this.context.printerId);
-
-      if (!pipelineRunning && !streamUrl) {
+      const useRelay = this.unifiedProcess != null && !this.nativeSource;
+      const sourceInputArgs = this.getCameraInputArgs(useRelay);
+      if (!sourceInputArgs) {
         callback(new Error('Camera stream URL is not configured.'));
         return;
       }
-
-      const sourceInputArgs = pipelineRunning
-        ? ['-i', `udp://127.0.0.1:${this.relayPort}?overrun_nonfatal=1&fifo_size=5000000`]
-        : ['-rtsp_transport', 'tcp', '-i', streamUrl!];
 
       const ffmpegPath = this.platform.getFfmpegPath(this.context.printerId);
       const videoInfo = request.video;
@@ -400,10 +408,13 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
         + `&pkt_size=${packetSize}`,
       ];
 
-      this.platform.log.info(`Starting camera stream (${sessionId}) via ${pipelineRunning ? 'relay' : 'direct'}`);
+      this.platform.log.info(`Starting camera stream (${sessionId}) via ${useRelay ? 'relay' : 'direct'}`);
       this.platform.log.info(`Camera ffmpeg args (${sessionId}): ${args.join(' ')}`);
 
       const ffmpegProcess = spawn(ffmpegPath, args, { env: process.env });
+      if (!useRelay) {
+        this.attachNativeInput(ffmpegProcess);
+      }
       this.ongoingSessions.set(sessionId, ffmpegProcess);
       this.pendingSessions.delete(sessionId);
 
@@ -579,6 +590,9 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
   }
 
   private updateUnifiedPipelineState(): void {
+    if (this.shuttingDown) {
+      return;
+    }
     const hasHksv = this.platform.isHksvEnabled(this.context.printerId) && !!this.recordingActive && this.recordingConfig != null;
     const hasMotion = this.platform.isLocalMotionDetectionEnabled(this.context.printerId);
 
@@ -605,8 +619,8 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
       return;
     }
 
-    const streamUrl = this.platform.getCameraStreamUrl(this.context.printerId);
-    if (!streamUrl) {
+    const inputArgs = this.getCameraInputArgs(false);
+    if (!inputArgs) {
       this.platform.log.warn('Cannot start unified pipeline: camera stream URL not configured.');
       return;
     }
@@ -747,8 +761,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
       '-loglevel', 'warning',
       '-nostdin',
       '-y',
-      '-rtsp_transport', 'tcp',
-      '-i', streamUrl,
+      ...inputArgs,
       '-an',
       '-sn',
       '-filter_complex', filterComplex,
@@ -757,24 +770,20 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
 
     this.platform.log.info(`Unified pipeline ffmpeg args: ${args.join(' ')}`);
 
-    const stdioConfig: Array<'ignore' | 'pipe'> = needsPipe3
-      ? ['ignore', 'pipe', 'pipe', 'pipe']
-      : ['ignore', 'pipe', 'pipe'];
+    const stdioConfig: ['ignore' | 'pipe', 'pipe', 'pipe', ...Array<'pipe'>] = needsPipe3
+      ? [this.nativeSource ? 'pipe' : 'ignore', 'pipe', 'pipe', 'pipe']
+      : [this.nativeSource ? 'pipe' : 'ignore', 'pipe', 'pipe'];
 
     this.resetRecordingState();
 
     const processRef: ChildProcess = spawn(ffmpegPath, args, {
       env: process.env,
-      stdio: stdioConfig as unknown as [
-        'ignore',
-        'pipe',
-        'pipe',
-        ...Array<'pipe'>,
-      ],
+      stdio: stdioConfig,
     });
     this.unifiedProcess = processRef;
     this.unifiedStdoutIsHksv = hasHksv;
     this.unifiedHasPipe3Motion = needsPipe3;
+    this.attachNativeInput(processRef);
 
     let stderrBuffer = '';
 
@@ -807,6 +816,9 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     });
 
     processRef.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      if (this.unifiedProcess !== processRef) {
+        return;
+      }
       const expectedStop = signal === 'SIGTERM' || signal === 'SIGKILL';
 
       if (this.recordingCurrentFragment.length > 0) {
@@ -866,6 +878,51 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     this.recordingConsumers.clear();
     this.prebufferFragments.length = 0;
     this.resetRecordingState();
+  }
+
+  private getCameraInputArgs(useRelay: boolean, snapshot = false): string[] | undefined {
+    if (useRelay) {
+      return ['-i', `udp://127.0.0.1:${this.relayPort}?overrun_nonfatal=1&fifo_size=5000000`];
+    }
+    if (this.nativeSource) {
+      return [
+        '-f', 'mjpeg', '-framerate', '1',
+        '-use_wallclock_as_timestamps', '1',
+        '-probesize', '32', '-analyzeduration', '0',
+        '-threads', '1',
+        '-i', 'pipe:0',
+      ];
+    }
+    const url = this.platform.getCameraStreamUrl(this.context.printerId);
+    if (!url) {
+      return undefined;
+    }
+    return ['-rtsp_transport', 'tcp', ...(snapshot ? ['-timeout', '10000000'] : []), '-i', url];
+  }
+
+  private attachNativeInput(processRef: ChildProcess): void {
+    if (this.nativeSource && processRef.stdin) {
+      const release = this.nativeSource.attach(processRef.stdin);
+      processRef.once('close', release);
+    }
+  }
+
+  private shutdown(): void {
+    this.shuttingDown = true;
+    this.stopUnifiedPipeline();
+    for (const sessionId of this.ongoingSessions.keys()) {
+      this.stopSession(sessionId);
+    }
+    for (const sessionId of this.returnSockets.keys()) {
+      this.closeReturnSocket(sessionId);
+    }
+    this.pendingSessions.clear();
+    for (const child of this.snapshotProcesses) {
+      child.kill('SIGTERM');
+    }
+    clearInterval(this.recordingMonitorTimer);
+    clearTimeout(this.motionResetTimer);
+    this.nativeSource?.dispose();
   }
 
   private resetRecordingState(): void {
