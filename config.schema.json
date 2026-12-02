@@ -114,21 +114,6 @@
               "type": "string",
               "default": "ffmpeg"
             },
-            "cameraVideoCodec": {
-              "title": "Camera Video Encoder",
-              "description": "Encoder for the HomeKit live stream. Use h264_videotoolbox on macOS for hardware encoding, or libx264 for software encoding.",
-              "type": "string",
-              "oneOf": [
-                {
-                  "title": "h264_videotoolbox (hardware, macOS)",
-                  "enum": ["h264_videotoolbox"]
-                },
-                {
-                  "title": "libx264 (software)",
-                  "enum": ["libx264"]
-                }
-              ]
-            },
             "enableHksv": {
               "title": "Enable HomeKit Secure Video",
               "description": "Enables HKSV recording management services for iCloud event recording.",
