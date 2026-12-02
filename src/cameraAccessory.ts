@@ -350,7 +350,6 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
       const targetHost = this.formatTargetHost(sessionInfo.targetAddress);
       const h264Profile = this.toH264ProfileString(videoInfo.profile);
       const h264Level = this.toH264LevelString(videoInfo.level);
-      const videoCodec = this.platform.getCameraVideoCodec(this.context.printerId);
 
       if (!h264Profile || !h264Level) {
         callback(new Error(`Unsupported H.264 profile/level: ${videoInfo.profile}/${videoInfo.level}`));
@@ -365,10 +364,6 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
 
       const srtpParams = Buffer.concat([sessionInfo.videoKey, sessionInfo.videoSalt]).toString('base64');
       const gop = Math.max(20, Math.min(60, outputFps * 2));
-      const codecSpecificArgs = videoCodec === 'libx264'
-        ? ['-preset', 'ultrafast', '-tune', 'zerolatency', '-x264-params', 'aud=1:repeat-headers=1', '-sc_threshold', '0']
-        : ['-realtime', '1'];
-
       const args = [
         '-hide_banner',
         '-loglevel', 'warning',
@@ -376,8 +371,9 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
         '-an',
         '-sn',
         '-map', '0:v:0',
-        '-codec:v', videoCodec,
-        ...codecSpecificArgs,
+        '-codec:v', 'libx264',
+        '-preset', 'ultrafast', '-tune', 'zerolatency',
+        '-x264-params', 'aud=1:repeat-headers=1', '-sc_threshold', '0',
         '-profile:v', h264Profile,
         '-level:v', h264Level,
         '-pix_fmt', 'yuv420p',
@@ -611,11 +607,9 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
       return;
     }
 
-    const codec = this.platform.getCameraVideoCodec(this.context.printerId);
     const ffmpegPath = this.platform.getFfmpegPath(this.context.printerId);
-    const relayCodecArgs = codec === 'libx264'
-      ? ['-preset', 'ultrafast', '-tune', 'zerolatency', '-x264-params', 'aud=1:repeat-headers=1']
-      : ['-realtime', '1'];
+    const relayCodecArgs = ['-preset', 'ultrafast', '-tune', 'zerolatency', '-x264-params', 'aud=1:repeat-headers=1'];
+    const hksvCodecArgs = ['-preset', 'veryfast', '-tune', 'zerolatency'];
 
     let filterComplex: string;
     const outputArgs: string[] = [];
@@ -631,9 +625,6 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
       const lvl = this.toH264LevelString(cfg.videoCodec.parameters.level) ?? '4.0';
       const gop = Math.max(12, Math.round((fps * iFrameMs) / 1000));
       const gopMin = Math.max(12, Math.floor(gop / 2));
-      const hksvCodecArgs = codec === 'libx264'
-        ? ['-preset', 'veryfast', '-tune', 'zerolatency']
-        : ['-realtime', '1'];
 
       filterComplex = [
         '[0:v]split=4[vhr][vmr][vrr][vsr]',
@@ -645,7 +636,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
 
       outputArgs.push(
         '-map', '[vh]',
-        '-codec:v', codec, ...hksvCodecArgs,
+        '-codec:v', 'libx264', ...hksvCodecArgs,
         '-profile:v', prof, '-level:v', lvl,
         '-pix_fmt', 'yuv420p',
         '-r', `${fps}`,
@@ -658,7 +649,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
         '-map', '[vm]',
         '-f', 'rawvideo', 'pipe:3',
         '-map', '[vr]',
-        '-codec:v', codec, ...relayCodecArgs,
+        '-codec:v', 'libx264', ...relayCodecArgs,
         '-profile:v', 'baseline', '-level:v', '4.0',
         '-pix_fmt', 'yuv420p',
         '-r', `${RELAY_FPS}`,
@@ -680,9 +671,6 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
       const lvl = this.toH264LevelString(cfg.videoCodec.parameters.level) ?? '4.0';
       const gop = Math.max(12, Math.round((fps * iFrameMs) / 1000));
       const gopMin = Math.max(12, Math.floor(gop / 2));
-      const hksvCodecArgs = codec === 'libx264'
-        ? ['-preset', 'veryfast', '-tune', 'zerolatency']
-        : ['-realtime', '1'];
 
       filterComplex = [
         '[0:v]split=3[vhr][vrr][vsr]',
@@ -693,7 +681,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
 
       outputArgs.push(
         '-map', '[vh]',
-        '-codec:v', codec, ...hksvCodecArgs,
+        '-codec:v', 'libx264', ...hksvCodecArgs,
         '-profile:v', prof, '-level:v', lvl,
         '-pix_fmt', 'yuv420p',
         '-r', `${fps}`,
@@ -704,7 +692,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
         '-reset_timestamps', '1',
         '-f', 'mp4', 'pipe:1',
         '-map', '[vr]',
-        '-codec:v', codec, ...relayCodecArgs,
+        '-codec:v', 'libx264', ...relayCodecArgs,
         '-profile:v', 'baseline', '-level:v', '4.0',
         '-pix_fmt', 'yuv420p',
         '-r', `${RELAY_FPS}`,
@@ -728,7 +716,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
         '-map', '[vm]',
         '-f', 'rawvideo', 'pipe:1',
         '-map', '[vr]',
-        '-codec:v', codec, ...relayCodecArgs,
+        '-codec:v', 'libx264', ...relayCodecArgs,
         '-profile:v', 'baseline', '-level:v', '4.0',
         '-pix_fmt', 'yuv420p',
         '-r', `${RELAY_FPS}`,

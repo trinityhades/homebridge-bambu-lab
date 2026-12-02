@@ -32,6 +32,7 @@ export interface BambuPrinterConfig {
   cameraRtspUrl?: string;
   cameraName?: string;
   ffmpegPath?: string;
+  /** @deprecated Camera encoding always uses libx264. */
   cameraVideoCodec?: 'libx264' | 'h264_videotoolbox';
   enableHksv?: boolean;
   enableLocalMotionDetection?: boolean;
@@ -170,15 +171,6 @@ export class BambuPlatform implements DynamicPlatformPlugin {
 
   getStoragePath(...paths: string[]): string {
     return join(this.storagePath, ...paths);
-  }
-
-  getCameraVideoCodec(printerId: string): 'libx264' | 'h264_videotoolbox' {
-    const configured = this.printers.get(printerId)?.config.cameraVideoCodec;
-    if (configured === 'libx264' || configured === 'h264_videotoolbox') {
-      return configured;
-    }
-
-    return process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264';
   }
 
   isHksvEnabled(printerId: string): boolean {
@@ -654,6 +646,9 @@ export class BambuPlatform implements DynamicPlatformPlugin {
 
       const model = this.normalizeString(printer.model) ?? DEFAULT_PRINTER_MODEL;
       const name = this.normalizeString(printer.name) ?? this.buildDefaultPrinterName(model, serialNumber, index);
+      if (printer.cameraVideoCodec === 'h264_videotoolbox') {
+        this.log.warn(`${name}: ignoring unsupported legacy cameraVideoCodec setting; camera encoding now uses libx264.`);
+      }
 
       normalizedPrinters.push({
         ...printer,
@@ -667,6 +662,7 @@ export class BambuPlatform implements DynamicPlatformPlugin {
         cameraRtspUrl: this.normalizeString(printer.cameraRtspUrl),
         cameraName: this.normalizeString(printer.cameraName),
         ffmpegPath: this.normalizeString(printer.ffmpegPath),
+        cameraVideoCodec: undefined,
         enableCamera: this.shouldEnableCamera(printer),
       });
     });

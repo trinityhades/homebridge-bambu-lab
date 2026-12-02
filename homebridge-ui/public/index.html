@@ -87,7 +87,6 @@
       cameraName: '',
       cameraRtspUrl: '',
       ffmpegPath: 'ffmpeg',
-      cameraVideoCodec: '',
       enableHksv: false,
       enableLocalMotionDetection: false,
       motionSensitivity: 40,
@@ -102,7 +101,6 @@
       configBlock: null,
       printers: [],
       modelOptions: [],
-      codecOptions: [],
     };
 
     function makeId() {
@@ -136,7 +134,6 @@
         cameraName: block.cameraName,
         cameraRtspUrl: block.cameraRtspUrl,
         ffmpegPath: block.ffmpegPath,
-        cameraVideoCodec: block.cameraVideoCodec,
         enableHksv: block.enableHksv,
         enableLocalMotionDetection: block.enableLocalMotionDetection,
         motionSensitivity: block.motionSensitivity,
@@ -208,7 +205,7 @@
     }
 
     function selectField(label, name, value, options, help = '') {
-      const placeholder = name === 'cameraVideoCodec' ? '<option value="">Use platform default</option>' : '<option value="">Select a model...</option>';
+      const placeholder = '<option value="">Select a model...</option>';
       const renderedOptions = [placeholder]
         .concat(options.map((option) => {
           const selected = option.value === value ? 'selected' : '';
@@ -292,7 +289,6 @@
                 ${field('Camera Accessory Name', 'cameraName', printer.cameraName, `${printer.name || 'Printer'} Camera`)}
                 ${field('Camera Stream URL', 'cameraRtspUrl', printer.cameraRtspUrl, 'rtsps://bblp:lanAccessCode@192.168.1.50:322/streaming/live/1')}
                 ${field('ffmpeg Path', 'ffmpegPath', printer.ffmpegPath, 'ffmpeg')}
-                ${selectField('Camera Video Encoder', 'cameraVideoCodec', printer.cameraVideoCodec, state.codecOptions)}
               </div>
 
               <div class="section-title">Motion & HKSV</div>
@@ -410,7 +406,7 @@
         hksvMaxRecordingSeconds: Number(printer.hksvMaxRecordingSeconds || 20),
       };
 
-      ['cameraName', 'cameraRtspUrl', 'ffmpegPath', 'cameraVideoCodec'].forEach((fieldName) => {
+      ['cameraName', 'cameraRtspUrl', 'ffmpegPath'].forEach((fieldName) => {
         const value = String(printer[fieldName] || '').trim();
         if (value) {
           cleaned[fieldName] = value;
@@ -459,7 +455,6 @@
         state.schema = await homebridge.getPluginConfigSchema();
         state.platformAlias = state.schema?.pluginAlias || state.platformAlias;
         state.modelOptions = getOptions('model');
-        state.codecOptions = getOptions('cameraVideoCodec');
 
         const blocks = await homebridge.getPluginConfig();
         const firstBlock = blocks[0] || { platform: state.platformAlias, name: defaultPlatformName, printers: [] };
