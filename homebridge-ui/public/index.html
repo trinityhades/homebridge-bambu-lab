@@ -290,7 +290,7 @@
               <div class="section-title">Camera</div>
               <div class="form-row">
                 ${field('Camera Accessory Name', 'cameraName', printer.cameraName, `${printer.name || 'Printer'} Camera`)}
-                ${field('Camera Stream URL', 'cameraRtspUrl', printer.cameraRtspUrl, 'rtsps://bblp:lanAccessCode@192.168.1.50:322/streaming/live/1')}
+                ${field('Camera Stream URL (optional override)', 'cameraRtspUrl', printer.cameraRtspUrl, 'Leave blank for the printer camera')}
                 ${field('ffmpeg Path', 'ffmpegPath', printer.ffmpegPath, 'ffmpeg')}
                 ${selectField('Camera Video Encoder', 'cameraVideoCodec', printer.cameraVideoCodec, state.codecOptions)}
               </div>

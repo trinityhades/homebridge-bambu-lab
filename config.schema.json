@@ -32,7 +32,7 @@
             },
             "model": {
               "title": "Printer Model",
-              "description": "Select the Bambu printer model for Accessory Information metadata.",
+              "description": "Select the Bambu printer model for accessory metadata and automatic camera protocol selection.",
               "type": "string",
               "oneOf": [
                 { "title": "A1", "enum": ["A1"] },
@@ -104,7 +104,7 @@
             },
             "cameraRtspUrl": {
               "title": "Camera Stream URL",
-              "description": "Optional custom camera URL. Leave empty to use the default Bambu RTSPS endpoint when the camera accessory is enabled.",
+              "description": "Optional custom RTSP URL. Leave empty for native P1S/P1P camera support or the default Bambu RTSPS endpoint on other models.",
               "type": "string",
               "placeholder": "rtsps://bblp:lanAccessCode@192.168.1.50:322/streaming/live/1"
             },
