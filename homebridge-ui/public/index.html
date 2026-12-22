@@ -89,6 +89,7 @@
       cameraRtspUrl: '',
       ffmpegPath: 'ffmpeg',
       cameraVideoCodec: '',
+      cameraBitrate: '',
       enableHksv: false,
       enableLocalMotionDetection: false,
       motionSensitivity: 40,
@@ -139,6 +140,7 @@
         cameraRtspUrl: block.cameraRtspUrl,
         ffmpegPath: block.ffmpegPath,
         cameraVideoCodec: block.cameraVideoCodec,
+        cameraBitrate: block.cameraBitrate,
         enableHksv: block.enableHksv,
         enableLocalMotionDetection: block.enableLocalMotionDetection,
         motionSensitivity: block.motionSensitivity,
@@ -295,7 +297,8 @@
                 ${field('Camera Accessory Name', 'cameraName', printer.cameraName, `${printer.name || 'Printer'} Camera`)}
                 ${field('Camera Stream URL (optional override)', 'cameraRtspUrl', printer.cameraRtspUrl, 'Leave blank for the printer camera')}
                 ${field('ffmpeg Path', 'ffmpegPath', printer.ffmpegPath, 'ffmpeg')}
-                ${selectField('Camera Video Encoder', 'cameraVideoCodec', printer.cameraVideoCodec, state.codecOptions)}
+                ${selectField('Camera Video Encoder', 'cameraVideoCodec', printer.cameraVideoCodec, state.codecOptions, 'VideoToolbox only works on macOS. Other systems always use libx264.')}
+                ${numberField('Camera Bitrate (kbps)', 'cameraBitrate', printer.cameraBitrate, 300, 10000, 'Leave empty to use the bitrate HomeKit requests. Try 4000 if the image looks blocky.')}
               </div>
 
               <div class="section-title">Motion & HKSV</div>
@@ -420,6 +423,10 @@
           cleaned[fieldName] = value;
         }
       });
+
+      if (Number(printer.cameraBitrate) > 0) {
+        cleaned.cameraBitrate = Number(printer.cameraBitrate);
+      }
 
       if (!cleaned.enableCamera) {
         delete cleaned.cameraName;

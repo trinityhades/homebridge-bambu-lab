@@ -43,6 +43,7 @@ function createCamera(t, native = true) {
       getCameraStreamUrl: () => 'rtsps://192.0.2.1/stream',
       getFfmpegPath: () => 'ffmpeg',
       getCameraVideoCodec: () => 'libx264',
+      getCameraBitrateKbps: () => undefined,
       api: {
         hap: {
           H264Profile: { BASELINE: 0, MAIN: 1, HIGH: 2 },

@@ -28,7 +28,8 @@ const RELAY_GOP = RELAY_FPS;
 const SNAPSHOT_INTERVAL_FPS = 0.2;
 const SNAPSHOT_MAX_AGE_MS = 60_000;
 const SNAPSHOT_STALE_WARN_MS = 30_000;
-const FFMPEG_STOP_TIMEOUT_MS = 5000;
+// Homebridge exits 5 seconds after a shutdown signal, so SIGKILL must be sent well before that.
+const FFMPEG_STOP_TIMEOUT_MS = 2000;
 
 interface CameraSessionInfo {
   videoSSRC: number;
@@ -367,7 +368,8 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
       const outputWidth = Math.max(320, Math.min(1920, videoInfo.width));
       const outputHeight = Math.max(180, Math.min(1080, videoInfo.height));
       const outputFps = Math.max(10, Math.min(30, videoInfo.fps));
-      const maxBitrate = Math.max(300, Math.min(2000, videoInfo.max_bit_rate));
+      const maxBitrate = this.platform.getCameraBitrateKbps(this.context.printerId)
+        ?? Math.max(300, Math.min(2000, videoInfo.max_bit_rate));
       const packetSize = this.sanitizePacketSize(videoInfo.mtu);
       const targetHost = this.formatTargetHost(sessionInfo.targetAddress);
       const h264Profile = this.toH264ProfileString(videoInfo.profile);
@@ -651,6 +653,9 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     const sourceUrl = this.getInputUrl(inputArgs);
 
     const codec = this.platform.getCameraVideoCodec(this.context.printerId);
+    const customBitrate = this.platform.getCameraBitrateKbps(this.context.printerId);
+    // Live streams re-encode the relay, so it must never be worse than the stream they send.
+    const relayBitrate = Math.max(RELAY_BITRATE_KBPS, customBitrate ?? 0);
     const ffmpegPath = this.platform.getFfmpegPath(this.context.printerId);
     const relayCodecArgs = codec === 'libx264'
       ? ['-preset', 'ultrafast', '-tune', 'zerolatency', '-x264-params', 'aud=1:repeat-headers=1']
@@ -663,7 +668,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     if (hasHksv && hasMotion && this.recordingConfig) {
       const cfg = this.recordingConfig;
       const [w, h, fps] = cfg.videoCodec.resolution;
-      const bitrate = Math.max(256, cfg.videoCodec.parameters.bitRate);
+      const bitrate = customBitrate ?? Math.max(256, cfg.videoCodec.parameters.bitRate);
       const frag = cfg.mediaContainerConfiguration.fragmentLength;
       const iFrameMs = Math.max(1000, cfg.videoCodec.parameters.iFrameInterval);
       const prof = this.toH264ProfileString(cfg.videoCodec.parameters.profile) ?? 'high';
@@ -701,7 +706,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
         '-profile:v', 'baseline', '-level:v', '4.0',
         '-pix_fmt', 'yuv420p',
         '-r', `${RELAY_FPS}`,
-        '-b:v', `${RELAY_BITRATE_KBPS}k`,
+        '-b:v', `${relayBitrate}k`,
         '-g', `${RELAY_GOP}`, '-keyint_min', `${RELAY_GOP}`,
         '-f', 'mpegts', `udp://127.0.0.1:${this.relayPort}`,
         '-map', '[vs]',
@@ -712,7 +717,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
     } else if (hasHksv && this.recordingConfig) {
       const cfg = this.recordingConfig;
       const [w, h, fps] = cfg.videoCodec.resolution;
-      const bitrate = Math.max(256, cfg.videoCodec.parameters.bitRate);
+      const bitrate = customBitrate ?? Math.max(256, cfg.videoCodec.parameters.bitRate);
       const frag = cfg.mediaContainerConfiguration.fragmentLength;
       const iFrameMs = Math.max(1000, cfg.videoCodec.parameters.iFrameInterval);
       const prof = this.toH264ProfileString(cfg.videoCodec.parameters.profile) ?? 'high';
@@ -747,7 +752,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
         '-profile:v', 'baseline', '-level:v', '4.0',
         '-pix_fmt', 'yuv420p',
         '-r', `${RELAY_FPS}`,
-        '-b:v', `${RELAY_BITRATE_KBPS}k`,
+        '-b:v', `${relayBitrate}k`,
         '-g', `${RELAY_GOP}`, '-keyint_min', `${RELAY_GOP}`,
         '-f', 'mpegts', `udp://127.0.0.1:${this.relayPort}`,
         '-map', '[vs]',
@@ -771,7 +776,7 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
         '-profile:v', 'baseline', '-level:v', '4.0',
         '-pix_fmt', 'yuv420p',
         '-r', `${RELAY_FPS}`,
-        '-b:v', `${RELAY_BITRATE_KBPS}k`,
+        '-b:v', `${relayBitrate}k`,
         '-g', `${RELAY_GOP}`, '-keyint_min', `${RELAY_GOP}`,
         '-f', 'mpegts', `udp://127.0.0.1:${this.relayPort}`,
         '-map', '[vs]',
@@ -814,19 +819,28 @@ export class BambuCameraAccessory implements CameraStreamingDelegate, CameraReco
 
     if (hasHksv) {
       processRef.stdout!.on('data', (chunk: Buffer) => {
+        // A stopped process can still flush output while its replacement is running.
+        if (this.unifiedProcess !== processRef) {
+          return;
+        }
+
         this.recordingParserBuffer = Buffer.concat([this.recordingParserBuffer, chunk]);
         this.consumeRecordingParserBuffer();
       });
     } else {
       processRef.stdout!.on('data', (chunk: Buffer) => {
-        this.consumeMotionData(chunk);
+        if (this.unifiedProcess === processRef) {
+          this.consumeMotionData(chunk);
+        }
       });
     }
 
     if (needsPipe3) {
       const pipe3 = processRef.stdio[3] as NodeJS.ReadableStream;
       pipe3.on('data', (chunk: Buffer) => {
-        this.consumeMotionData(chunk);
+        if (this.unifiedProcess === processRef) {
+          this.consumeMotionData(chunk);
+        }
       });
     }
 

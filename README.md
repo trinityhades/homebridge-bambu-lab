@@ -58,7 +58,7 @@ Manual `config.json` example:
       "cameraName": "Office Printer Camera",
       "cameraRtspUrl": "rtsps://bblp:12345678@192.168.1.50:322/streaming/live/1",
       "ffmpegPath": "ffmpeg",
-      "cameraVideoCodec": "h264_videotoolbox",
+      "cameraBitrate": 4000,
       "enableHksv": false,
       "enableLocalMotionDetection": false,
       "motionSensitivity": 40,
@@ -87,10 +87,20 @@ Manual `config.json` example:
 - For other models, if `cameraRtspUrl` is omitted, the plugin auto-builds: `rtsps://<mqttUsername>:<lanAccessCode>@<ipAddress>:322/streaming/live/1`.
 - If ffmpeg reports `Connection refused` for the auto-built `:322` URL, that printer likely does not expose the default LAN stream at that endpoint. Disable the camera or override `cameraRtspUrl` with the correct stream URL.
 - `ffmpeg` must be installed and available in PATH, or configured with `ffmpegPath` per printer.
+- `cameraVideoCodec` selects the encoder on macOS (`h264_videotoolbox` by default, or `libx264`). All other systems use `libx264`, so FFmpeg must include it.
+- `cameraBitrate` sets the bitrate in kbps (300-10000) for live streams and HKSV recordings. By default the plugin uses what HomeKit requests, up to 2000 kbps for live streams. Try `4000` if the image looks blocky. Higher values need more bandwidth, also when viewing away from home.
 - `enableHksv` turns on HomeKit Secure Video recording services.
 - `enableLocalMotionDetection` runs a local frame-difference detector and updates a Motion Sensor characteristic.
 - HKSV uses a rolling fragmented-MP4 prebuffer and starts streams with init segment + buffered fragments before live fragments.
 - Recording streams are motion-event bounded with a short post-event tail and graceful `isLast` packet closeout.
+
+## Troubleshooting
+
+If the log repeats `MQTT connected`, `Subscribed` and `MQTT connection closed` every few seconds, the printer accepts the access code but then drops the connection:
+
+1. Check that `serialNumber` exactly matches the serial number shown on the printer. `0` and `O` are easy to confuse.
+2. Close Bambu Studio, Bambu Handy and other integrations that connect to the printer locally. Printers only accept a few connections at once.
+3. Restart the printer and check that the LAN access code has not changed.
 
 ## Development
 

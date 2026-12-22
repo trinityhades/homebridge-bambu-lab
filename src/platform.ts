@@ -35,6 +35,7 @@ export interface BambuPrinterConfig {
   cameraName?: string;
   ffmpegPath?: string;
   cameraVideoCodec?: 'libx264' | 'h264_videotoolbox';
+  cameraBitrate?: number;
   enableHksv?: boolean;
   enableLocalMotionDetection?: boolean;
   motionSensitivity?: number;
@@ -70,12 +71,18 @@ interface ManagedPrinter {
   mqttClient?: MqttClient;
   requestTopic: string;
   reportTopic: string;
+  connectedAt?: number;
+  reportReceived: boolean;
+  earlyDisconnects: number;
 }
 
 const DEFAULT_PRINTER_NAME = 'Bambu Printer';
 const DEFAULT_PRINTER_MODEL = 'Bambu Printer';
 const DEFAULT_MQTT_PORT = 8883;
 const DEFAULT_MQTT_USERNAME = 'bblp';
+const MQTT_RECONNECT_MS = 5000;
+const MQTT_SLOW_RECONNECT_MS = 60_000;
+const MQTT_EARLY_DISCONNECT_MS = 10_000;
 const DEFAULT_CAMERA_RTSP_PORT = 322;
 const DEFAULT_CAMERA_RTSP_PATH = '/streaming/live/1';
 
@@ -190,12 +197,21 @@ export class BambuPlatform implements DynamicPlatformPlugin {
   }
 
   getCameraVideoCodec(printerId: string): 'libx264' | 'h264_videotoolbox' {
-    const configured = this.printers.get(printerId)?.config.cameraVideoCodec;
-    if (configured === 'libx264' || configured === 'h264_videotoolbox') {
-      return configured;
+    // VideoToolbox only exists on macOS. FFmpeg rejects it and its options everywhere else.
+    if (process.platform !== 'darwin') {
+      return 'libx264';
     }
 
-    return process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264';
+    return this.printers.get(printerId)?.config.cameraVideoCodec === 'libx264' ? 'libx264' : 'h264_videotoolbox';
+  }
+
+  getCameraBitrateKbps(printerId: string): number | undefined {
+    const configured = this.printers.get(printerId)?.config.cameraBitrate;
+    if (typeof configured !== 'number' || !Number.isFinite(configured) || configured <= 0) {
+      return undefined;
+    }
+
+    return Math.max(300, Math.min(10_000, Math.round(configured)));
   }
 
   isHksvEnabled(printerId: string): boolean {
@@ -401,11 +417,15 @@ export class BambuPlatform implements DynamicPlatformPlugin {
     }
 
     for (const printer of printers) {
+      // Printers only accept topics with their exact serial number, which is always uppercase.
+      const topicSerial = printer.serialNumber.toUpperCase();
       this.printers.set(printer.serialNumber, {
         config: printer,
         state: createDefaultState(),
-        requestTopic: `device/${printer.serialNumber}/request`,
-        reportTopic: `device/${printer.serialNumber}/report`,
+        requestTopic: `device/${topicSerial}/request`,
+        reportTopic: `device/${topicSerial}/report`,
+        reportReceived: false,
+        earlyDisconnects: 0,
       });
     }
   }
@@ -455,7 +475,7 @@ export class BambuPlatform implements DynamicPlatformPlugin {
     const options: IClientOptions = {
       username: printer.config.mqttUsername ?? DEFAULT_MQTT_USERNAME,
       password: printer.config.lanAccessCode,
-      reconnectPeriod: 5000,
+      reconnectPeriod: MQTT_RECONNECT_MS,
       keepalive: 30,
       rejectUnauthorized: printer.config.rejectUnauthorized ?? false,
       clientId: `homebridge-bambu-lab-${printer.config.serialNumber.slice(-6)}-${Math.floor(Math.random() * 10000)}`,
@@ -463,11 +483,18 @@ export class BambuPlatform implements DynamicPlatformPlugin {
 
     this.log.info(`Connecting to ${printer.config.name} MQTT broker at ${url}`);
 
-    printer.mqttClient = mqtt.connect(url, options);
+    this.attachMqttHandlers(printerId, mqtt.connect(url, options));
+  }
+
+  private attachMqttHandlers(printerId: string, client: MqttClient) {
+    const printer = this.getRequiredPrinter(printerId);
+    printer.mqttClient = client;
 
     printer.mqttClient.on('connect', () => {
       this.log.info(`MQTT connected for ${printer.config.name}`);
       printer.state.online = true;
+      printer.connectedAt = Date.now();
+      printer.reportReceived = false;
       this.syncAccessories(printerId);
 
       printer.mqttClient?.subscribe(printer.reportTopic, { qos: 0 }, (err) => {
@@ -477,6 +504,12 @@ export class BambuPlatform implements DynamicPlatformPlugin {
         }
 
         this.log.info(`Subscribed to ${printer.reportTopic}`);
+
+        // Some printers drop clients that publish. After two early disconnects, try twice with listening only.
+        if (printer.earlyDisconnects % 4 >= 2) {
+          this.log.info(`Not requesting the full state from ${printer.config.name}, to check whether the connection stays open without it.`);
+          return;
+        }
 
         void this.publishCommand(printerId, {
           pushing: {
@@ -495,6 +528,10 @@ export class BambuPlatform implements DynamicPlatformPlugin {
         return;
       }
 
+      printer.reportReceived = true;
+      printer.earlyDisconnects = 0;
+      client.options.reconnectPeriod = MQTT_RECONNECT_MS;
+
       this.handleReportMessage(printerId, payload.toString());
     });
 
@@ -512,6 +549,7 @@ export class BambuPlatform implements DynamicPlatformPlugin {
 
     printer.mqttClient.on('offline', () => {
       this.log.warn(`MQTT client is offline for ${printer.config.name}`);
+      this.trackEarlyDisconnect(printer);
       printer.state.online = false;
       this.syncAccessories(printerId);
     });
@@ -519,6 +557,28 @@ export class BambuPlatform implements DynamicPlatformPlugin {
     printer.mqttClient.on('error', (error) => {
       this.log.error(`MQTT error for ${printer.config.name}: ${error.message}`);
     });
+  }
+
+  /** Runs before the MQTT client schedules its next reconnect, so a changed period applies immediately. */
+  private trackEarlyDisconnect(printer: ManagedPrinter) {
+    const connectedAt = printer.connectedAt;
+    printer.connectedAt = undefined;
+    if (connectedAt === undefined || printer.reportReceived || Date.now() - connectedAt > MQTT_EARLY_DISCONNECT_MS) {
+      return;
+    }
+
+    printer.earlyDisconnects += 1;
+    if (printer.earlyDisconnects !== 4 || !printer.mqttClient) {
+      return;
+    }
+
+    printer.mqttClient.options.reconnectPeriod = MQTT_SLOW_RECONNECT_MS;
+    this.log.error(
+      `${printer.config.name} accepts the login but closes the connection before sending any data. `
+      + 'Check that the serial number exactly matches the one on the printer (for example 0 and O), '
+      + 'close other apps and integrations that connect to the printer locally, and restart the printer. '
+      + `Retrying every ${MQTT_SLOW_RECONNECT_MS / 1000} seconds.`,
+    );
   }
 
   private async publishCommand(printerId: string, payload: Record<string, unknown>): Promise<void> {
@@ -682,6 +742,10 @@ export class BambuPlatform implements DynamicPlatformPlugin {
       const model = this.normalizeString(printer.model) ?? DEFAULT_PRINTER_MODEL;
       const name = this.normalizeString(printer.name) ?? this.buildDefaultPrinterName(model, serialNumber, index);
 
+      if (printer.cameraVideoCodec === 'h264_videotoolbox' && process.platform !== 'darwin') {
+        this.log.warn(`${name}: h264_videotoolbox is only available on macOS. Using libx264 instead.`);
+      }
+
       normalizedPrinters.push({
         ...printer,
         name,
@@ -725,6 +789,7 @@ export class BambuPlatform implements DynamicPlatformPlugin {
         cameraName: this.configTyped.cameraName,
         ffmpegPath: this.configTyped.ffmpegPath,
         cameraVideoCodec: this.configTyped.cameraVideoCodec,
+        cameraBitrate: this.configTyped.cameraBitrate,
         enableHksv: this.configTyped.enableHksv,
         enableLocalMotionDetection: this.configTyped.enableLocalMotionDetection,
         motionSensitivity: this.configTyped.motionSensitivity,
