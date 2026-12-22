@@ -32,7 +32,7 @@
             },
             "model": {
               "title": "Printer Model",
-              "description": "Select the Bambu printer model for Accessory Information metadata.",
+              "description": "Select the Bambu printer model for accessory metadata and automatic camera protocol selection.",
               "type": "string",
               "oneOf": [
                 { "title": "A1", "enum": ["A1"] },
@@ -42,6 +42,7 @@
                 { "title": "P2S", "enum": ["P2S"] },
                 { "title": "X1 Carbon", "enum": ["X1 Carbon"] },
                 { "title": "X1E", "enum": ["X1E"] },
+                { "title": "X2D", "enum": ["X2D"] },
                 { "title": "H2D", "enum": ["H2D"] },
                 { "title": "H2D Pro", "enum": ["H2D Pro"] },
                 { "title": "H2C", "enum": ["H2C"] },
@@ -85,6 +86,12 @@
               "type": "boolean",
               "default": false
             },
+            "enablePrintControl": {
+              "title": "Enable Print Pause Switch",
+              "description": "Adds a HomeKit switch accessory that can pause or resume the active print.",
+              "type": "boolean",
+              "default": true
+            },
             "enableSpeedControl": {
               "title": "Enable Print Speed Control",
               "description": "Adds a HomeKit slider accessory to set the print speed profile.",
@@ -104,7 +111,7 @@
             },
             "cameraRtspUrl": {
               "title": "Camera Stream URL",
-              "description": "Optional custom camera URL. Leave empty to use the default Bambu RTSPS endpoint when the camera accessory is enabled.",
+              "description": "Optional custom RTSP URL. Leave empty for native P1S/P1P camera support or the default Bambu RTSPS endpoint on other models.",
               "type": "string",
               "placeholder": "rtsps://bblp:lanAccessCode@192.168.1.50:322/streaming/live/1"
             },
@@ -116,7 +123,7 @@
             },
             "cameraVideoCodec": {
               "title": "Camera Video Encoder",
-              "description": "Encoder for the HomeKit live stream. Use h264_videotoolbox on macOS for hardware encoding, or libx264 for software encoding.",
+              "description": "Encoder for live streams and recordings. h264_videotoolbox is hardware encoding and only works on macOS. Other systems always use libx264.",
               "type": "string",
               "oneOf": [
                 {
@@ -128,6 +135,13 @@
                   "enum": ["libx264"]
                 }
               ]
+            },
+            "cameraBitrate": {
+              "title": "Camera Bitrate (kbps)",
+              "description": "Bitrate for live streams and HKSV recordings. Leave empty to use the bitrate HomeKit requests. Higher values improve quality but need more bandwidth.",
+              "type": "integer",
+              "minimum": 300,
+              "maximum": 10000
             },
             "enableHksv": {
               "title": "Enable HomeKit Secure Video",

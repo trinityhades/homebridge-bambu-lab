@@ -26,7 +26,7 @@ This project started when I was too lazy to open the Bambu app to turn off the c
 - Subscribes to `device/<serial>/report` for printer state updates.
 - Exposes HomeKit accessories per printer:
   - **Lightbulb**: chamber light on/off.
-  - **Switch**: pause/resume active print.
+  - **Optional Switch**: pause/resume active print (enabled by default).
   - **Optional Fan**: print speed override slider.
   - **Optional Camera**: HomeKit camera accessory for the printer stream.
 - Publishes commands to `device/<serial>/request`.
@@ -52,12 +52,13 @@ Manual `config.json` example:
       "mqttPort": 8883,
       "mqttUsername": "bblp",
       "rejectUnauthorized": false,
+      "enablePrintControl": true,
       "enableSpeedControl": true,
       "enableCamera": true,
       "cameraName": "Office Printer Camera",
       "cameraRtspUrl": "rtsps://bblp:12345678@192.168.1.50:322/streaming/live/1",
       "ffmpegPath": "ffmpeg",
-      "cameraVideoCodec": "h264_videotoolbox",
+      "cameraBitrate": 4000,
       "enableHksv": false,
       "enableLocalMotionDetection": false,
       "motionSensitivity": 40,
@@ -80,14 +81,26 @@ Manual `config.json` example:
 
 ## Camera Notes
 
-- Camera is opt-in. Set `enableCamera: true` when the printer exposes a reachable LAN camera stream, or provide `cameraRtspUrl` to use a custom endpoint.
-- If `cameraRtspUrl` is omitted, the plugin auto-builds: `rtsps://<mqttUsername>:<lanAccessCode>@<ipAddress>:322/streaming/live/1`.
+- Camera is opt-in. Set `enableCamera: true` when the printer exposes a reachable LAN camera stream, or provide `cameraRtspUrl` to use a custom RTSP endpoint.
+- For **P1S/P1P**, select the correct `model` and leave `cameraRtspUrl` blank. The plugin authenticates to the native JPEG camera on TLS port **6000** using `lanAccessCode`. Clear any previously configured `rtsps://...:322/...` override; changing that URL's port to 6000 will not work.
+- P1 camera frames share one printer connection across FFmpeg consumers. Live video, snapshots, motion detection, and HKSV use the same source; the printer's low native frame rate still applies.
+- For other models, if `cameraRtspUrl` is omitted, the plugin auto-builds: `rtsps://<mqttUsername>:<lanAccessCode>@<ipAddress>:322/streaming/live/1`.
 - If ffmpeg reports `Connection refused` for the auto-built `:322` URL, that printer likely does not expose the default LAN stream at that endpoint. Disable the camera or override `cameraRtspUrl` with the correct stream URL.
 - `ffmpeg` must be installed and available in PATH, or configured with `ffmpegPath` per printer.
+- `cameraVideoCodec` selects the encoder on macOS (`h264_videotoolbox` by default, or `libx264`). All other systems use `libx264`, so FFmpeg must include it.
+- `cameraBitrate` sets the bitrate in kbps (300-10000) for live streams and HKSV recordings. By default the plugin uses what HomeKit requests, up to 2000 kbps for live streams. Try `4000` if the image looks blocky. Higher values need more bandwidth, also when viewing away from home.
 - `enableHksv` turns on HomeKit Secure Video recording services.
 - `enableLocalMotionDetection` runs a local frame-difference detector and updates a Motion Sensor characteristic.
 - HKSV uses a rolling fragmented-MP4 prebuffer and starts streams with init segment + buffered fragments before live fragments.
 - Recording streams are motion-event bounded with a short post-event tail and graceful `isLast` packet closeout.
+
+## Troubleshooting
+
+If the log repeats `MQTT connected`, `Subscribed` and `MQTT connection closed` every few seconds, the printer accepts the access code but then drops the connection:
+
+1. Check that `serialNumber` exactly matches the serial number shown on the printer. `0` and `O` are easy to confuse.
+2. Close Bambu Studio, Bambu Handy and other integrations that connect to the printer locally. Printers only accept a few connections at once.
+3. Restart the printer and check that the LAN access code has not changed.
 
 ## Development
 

@@ -82,12 +82,14 @@
       mqttPort: 8883,
       mqttUsername: 'bblp',
       rejectUnauthorized: false,
+      enablePrintControl: true,
       enableSpeedControl: false,
       enableCamera: false,
       cameraName: '',
       cameraRtspUrl: '',
       ffmpegPath: 'ffmpeg',
       cameraVideoCodec: '',
+      cameraBitrate: '',
       enableHksv: false,
       enableLocalMotionDetection: false,
       motionSensitivity: 40,
@@ -131,12 +133,14 @@
         mqttPort: block.mqttPort,
         mqttUsername: block.mqttUsername,
         rejectUnauthorized: block.rejectUnauthorized,
+        enablePrintControl: block.enablePrintControl !== false,
         enableSpeedControl: block.enableSpeedControl,
         enableCamera: block.enableCamera,
         cameraName: block.cameraName,
         cameraRtspUrl: block.cameraRtspUrl,
         ffmpegPath: block.ffmpegPath,
         cameraVideoCodec: block.cameraVideoCodec,
+        cameraBitrate: block.cameraBitrate,
         enableHksv: block.enableHksv,
         enableLocalMotionDetection: block.enableLocalMotionDetection,
         motionSensitivity: block.motionSensitivity,
@@ -281,6 +285,7 @@
 
               <div class="section-title">Accessories</div>
               <div class="form-row">
+                ${checkbox('Enable Print Pause Switch', 'enablePrintControl', printer.enablePrintControl)}
                 ${checkbox('Enable Print Speed Control', 'enableSpeedControl', printer.enableSpeedControl)}
                 ${checkbox('Enable Camera Accessory', 'enableCamera', printer.enableCamera)}
                 ${checkbox('Enable HomeKit Secure Video', 'enableHksv', printer.enableHksv)}
@@ -290,9 +295,10 @@
               <div class="section-title">Camera</div>
               <div class="form-row">
                 ${field('Camera Accessory Name', 'cameraName', printer.cameraName, `${printer.name || 'Printer'} Camera`)}
-                ${field('Camera Stream URL', 'cameraRtspUrl', printer.cameraRtspUrl, 'rtsps://bblp:lanAccessCode@192.168.1.50:322/streaming/live/1')}
+                ${field('Camera Stream URL (optional override)', 'cameraRtspUrl', printer.cameraRtspUrl, 'Leave blank for the printer camera')}
                 ${field('ffmpeg Path', 'ffmpegPath', printer.ffmpegPath, 'ffmpeg')}
-                ${selectField('Camera Video Encoder', 'cameraVideoCodec', printer.cameraVideoCodec, state.codecOptions)}
+                ${selectField('Camera Video Encoder', 'cameraVideoCodec', printer.cameraVideoCodec, state.codecOptions, 'VideoToolbox only works on macOS. Other systems always use libx264.')}
+                ${numberField('Camera Bitrate (kbps)', 'cameraBitrate', printer.cameraBitrate, 300, 10000, 'Leave empty to use the bitrate HomeKit requests. Try 4000 if the image looks blocky.')}
               </div>
 
               <div class="section-title">Motion & HKSV</div>
@@ -400,6 +406,7 @@
         mqttPort: Number(printer.mqttPort || 8883),
         mqttUsername: (printer.mqttUsername || 'bblp').trim(),
         rejectUnauthorized: Boolean(printer.rejectUnauthorized),
+        enablePrintControl: printer.enablePrintControl !== false,
         enableSpeedControl: Boolean(printer.enableSpeedControl),
         enableCamera: Boolean(printer.enableCamera) || cameraRtspUrl.length > 0,
         enableHksv: Boolean(printer.enableHksv),
@@ -416,6 +423,10 @@
           cleaned[fieldName] = value;
         }
       });
+
+      if (Number(printer.cameraBitrate) > 0) {
+        cleaned.cameraBitrate = Number(printer.cameraBitrate);
+      }
 
       if (!cleaned.enableCamera) {
         delete cleaned.cameraName;
